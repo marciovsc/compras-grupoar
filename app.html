@@ -464,6 +464,7 @@ const REST_CORES={
   'arvo':  {bg:'#4A6741',border:'#4A6741',shadow:'rgba(74,103,65,0.30)'},
   'terra': {bg:'#8B5E3C',border:'#8B5E3C',shadow:'rgba(139,94,60,0.30)'},
   'voar':  {bg:'#6B2D4A',border:'#6B2D4A',shadow:'rgba(107,45,74,0.30)'},
+  'lara pina': {bg:'#2E5E73',border:'#2E5E73',shadow:'rgba(46,94,115,0.30)'},
 };
 function getRestCor(nome){
   return REST_CORES[nome.toLowerCase().trim()]||{bg:'#3B6FE8',border:'#3B6FE8',shadow:'rgba(59,111,232,0.25)'};
@@ -483,7 +484,7 @@ function setRest(id){restAtivo=id;sessionStorage.setItem('ar_rest_ativo',id);ren
 function fmtD(d){if(!d)return'';const[y,m,day]=d.split('-');return day+'/'+m;}
 function semPeriodo(s){return s&&s.data_inicio&&s.data_fim?fmtD(s.data_inicio)+' a '+fmtD(s.data_fim):'';}
 function semLabel(s){if(!s)return'';const p=semPeriodo(s);const n=(s.nome||'').toUpperCase();return p?n+' ('+p+')':n;}
-const restBadgeColors={'Arvo':{bg:'#EAF3DE',fg:'#3B6D11'},'Terra':{bg:'#FAECE7',fg:'#993C1D'},'Voar':{bg:'#FBEAF0',fg:'#993556'}};
+const restBadgeColors={'Arvo':{bg:'#EAF3DE',fg:'#3B6D11'},'Terra':{bg:'#FAECE7',fg:'#993C1D'},'Voar':{bg:'#FBEAF0',fg:'#993556'},'Lara Pina':{bg:'#E2EEF3',fg:'#1F4E63'}};
 function restBadgeHtml(nome){
   const c=restBadgeColors[nome]||{bg:'#E6F1FB',fg:'#0C447C'};
   return '<span style="background:'+c.bg+';color:'+c.fg+';font-size:11px;font-weight:600;padding:2px 9px;border-radius:999px;white-space:nowrap">'+(nome||'—').toUpperCase()+'</span>';
@@ -1223,8 +1224,13 @@ function eqPctIniciais(semId){
     const ant=C.semanas.filter(s=>s.percentuais&&s.id!==semId&&(s.data_inicio||'')<=(sem?.data_inicio||'9999')).sort((a,b)=>(b.data_inicio||'').localeCompare(a.data_inicio||''))[0];
     p=ant?.percentuais||null;
   }
+  // null = loja fora do equilíbrio (não entra na conta e nada é movido de/para ela).
+  // Loja nova sem % conhecida começa fora, até o usuário marcar "Entra no equilíbrio?".
   const out={};
-  C.restaurantes.forEach(r=>{out[r.id]=p&&p[r.id]!=null?Number(p[r.id]):(EQ_PADRAO[r.nome.toLowerCase().trim()]??0);});
+  C.restaurantes.forEach(r=>{
+    if(p&&Object.prototype.hasOwnProperty.call(p,r.id))out[r.id]=p[r.id]==null?null:Number(p[r.id]);
+    else out[r.id]=EQ_PADRAO[r.nome.toLowerCase().trim()]??null;
+  });
   return out;
 }
 function openEquilibrar(semId){
@@ -1233,12 +1239,14 @@ function openEquilibrar(semId){
 }
 function eqSituacao(){
   const its=itensDaSemana(eq.semId);
-  const tem={};C.restaurantes.forEach(r=>tem[r.id]=0);
-  its.forEach(it=>{const r=restDoItem(it);if(r in tem)tem[r]+=itemValor(it);});
+  const temTodas={};C.restaurantes.forEach(r=>temTodas[r.id]=0);
+  its.forEach(it=>{const r=restDoItem(it);if(r in temTodas)temTodas[r]+=itemValor(it);});
+  // só as lojas que entram no equilíbrio
+  const tem={};C.restaurantes.forEach(r=>{if(eqParticipa(r.id))tem[r.id]=temTodas[r.id];});
   const total=Object.values(tem).reduce((a,b)=>a+b,0);
-  const soma=Object.values(eq.pct).reduce((a,b)=>a+(Number(b)||0),0);
-  const alvo={};C.restaurantes.forEach(r=>alvo[r.id]=total*(Number(eq.pct[r.id])||0)/100);
-  return {its,tem,total,soma,alvo};
+  const soma=Object.keys(tem).reduce((a,id)=>a+(Number(eq.pct[id])||0),0);
+  const alvo={};Object.keys(tem).forEach(id=>alvo[id]=total*(Number(eq.pct[id])||0)/100);
+  return {its,tem,temTodas,total,soma,alvo};
 }
 function eqCalcularSugestao(){
   eq.sug=[];
@@ -1272,6 +1280,7 @@ function eqCalcularSugestao(){
     dif[doador]-=val;dif[recebe]+=val;
   }
 }
+function eqParticipa(restId){return eq.pct[restId]!=null;}
 function eqDepois(){
   const {tem}=eqSituacao();const dep={...tem};
   eq.sug.forEach(s=>{if(!s.usar)return;const it=C.itens.find(i=>i.id===s.itemId);if(!it)return;const v=(parseFloat(s.qtd)||0)*(parseFloat(it.valor_unit)||0);dep[s.de]-=v;dep[s.para]+=v;});
@@ -1279,13 +1288,22 @@ function eqDepois(){
 }
 function renderEquilibrar(){
   const sem=C.semanas.find(s=>s.id===eq.semId);
-  const {tem,total,soma,alvo}=eqSituacao();
+  const {tem,temTodas,total,soma,alvo}=eqSituacao();
   const somaOk=Math.abs(soma-100)<=0.01;
   const dep=eqDepois();
   const corDif=d=>Math.abs(d)<=Math.max(5,total*0.002)?'var(--c-green)':'var(--c-orange)';
   const sinal=d=>(d>0?'+ ':d<0?'− ':'')+fmt(Math.abs(d));
-  const linhasLoja=C.restaurantes.map(r=>{const d=tem[r.id]-alvo[r.id];return `<tr>
-    <td>${restBadgeHtml(r.nome)}</td>
+  const linhasLoja=C.restaurantes.map(r=>{
+    const chk=`<td style="text-align:center"><input type="checkbox" style="width:auto;margin:0" ${eqParticipa(r.id)?'checked':''} onchange="eqMarcar('${r.id}',this.checked)" title="Desmarcado: os pedidos desta loja ficam como estão e não entram na conta"></td>`;
+    if(!eqParticipa(r.id))return `<tr style="background:var(--c-bg)">
+    <td>${restBadgeHtml(r.nome)}</td>${chk}
+    <td class="r" colspan="2" style="color:var(--c-dim);font-style:italic">fora do equilíbrio</td>
+    <td class="r">${fmt(temTodas[r.id])}</td>
+    <td class="r" style="color:var(--c-dim);font-style:italic">não mexe</td>
+    <td class="r"></td>
+  </tr>`;
+    const d=tem[r.id]-alvo[r.id];return `<tr>
+    <td>${restBadgeHtml(r.nome)}</td>${chk}
     <td class="r"><input type="number" min="0" max="100" step="1" value="${eq.pct[r.id]}" onchange="eqPct('${r.id}',this.value)" style="width:60px;text-align:right"> %</td>
     <td class="r">${somaOk?fmt(alvo[r.id]):'—'}</td>
     <td class="r">${fmt(tem[r.id])}</td>
@@ -1312,9 +1330,9 @@ function renderEquilibrar(){
     <div style="font-size:16px;font-weight:700;color:var(--c-text);margin-bottom:4px;display:flex;align-items:center;gap:8px">
       <i class="ti ti-scale" style="color:var(--c-accent);font-size:18px"></i> Equilibrar lojas
     </div>
-    <div style="font-size:12px;color:var(--c-dim);margin-bottom:14px">${semLabel(sem)} · Total da semana: <b>${fmt(total)}</b></div>
+    <div style="font-size:12px;color:var(--c-dim);margin-bottom:14px">${semLabel(sem)} · Total que entra no equilíbrio: <b>${fmt(total)}</b>${C.restaurantes.some(r=>!eqParticipa(r.id))?' (sem as lojas que estão fora)':''}</div>
     <div class="tbl-outer" style="margin-bottom:8px"><table class="ped-table" style="font-size:13px">
-      <thead><tr><th>Loja</th><th class="r">% da semana</th><th class="r">Deveria ter</th><th class="r">Tem hoje</th><th class="r">Diferença</th><th class="r">${eq.sug.length&&somaOk?'Depois':''}</th></tr></thead>
+      <thead><tr><th>Loja</th><th style="text-align:center">Entra no equilíbrio?</th><th class="r">% da semana</th><th class="r">Deveria ter</th><th class="r">Tem hoje</th><th class="r">Diferença</th><th class="r">${eq.sug.length&&somaOk?'Depois':''}</th></tr></thead>
       <tbody>${linhasLoja}</tbody>
     </table></div>
     <div style="font-size:12px;color:var(--c-dim);margin-bottom:12px">A porcentagem fica guardada nesta semana. A próxima semana começa com a última usada.</div>
@@ -1325,9 +1343,15 @@ function renderEquilibrar(){
       ${somaOk&&eq.sug.length?`<button class="btn btn-acc" id="eq-btn" ${nUsar?'':'disabled'} onclick="aplicarEquilibrio()"><i class="ti ti-check"></i> Aplicar ${nUsar} movimento(s)</button>`:''}
     </div>`,{wide:true});
 }
+function eqMarcar(restId,entra){
+  eq.pct[restId]=entra?0:null; // ao marcar, começa com 0% para o usuário digitar
+  eqCalcularSugestao();renderEquilibrar();eqGuardar();
+}
 async function eqPct(restId,val){
   eq.pct[restId]=Math.max(0,parseFloat(String(val).replace(',','.'))||0);
-  eqCalcularSugestao();renderEquilibrar();
+  eqCalcularSugestao();renderEquilibrar();eqGuardar();
+}
+async function eqGuardar(){
   const soma=Object.values(eq.pct).reduce((a,b)=>a+(Number(b)||0),0);
   if(Math.abs(soma-100)>0.01)return; // só guarda quando fecha 100%
   const {error}=await supa.from('semanas').update({percentuais:eq.pct}).eq('id',eq.semId);
@@ -2731,7 +2755,7 @@ function fmtNum(n){
 }
 
 // Dados fixos do recibo: CNPJ de cada casa e endereço padrão de entrega (Centro de Distribuição)
-const CNPJ_CASAS={arvo:'34.539.795/0001-22',voar:'29.226.702/0001-70',terra:'60.543.245/0001-97'};
+const CNPJ_CASAS={arvo:'34.539.795/0001-22',voar:'29.226.702/0001-70',terra:'60.543.245/0001-97','lara pina':'63.935.077/0001-10'};
 const ENDERECO_ENTREGA_PADRAO='Rua Djalma Farias, 170, Torreão';
 function cnpjDaCasa(nome){return CNPJ_CASAS[(nome||'').trim().toLowerCase()]||'';}
 
@@ -3425,8 +3449,8 @@ function _gerarRelatorioFinanceiro(semIds){
     .sort((a,b)=>(a.data_inicio||'').localeCompare(b.data_inicio||''));
 
   const rests=C.restaurantes;
-  const restCores={'Arvo':'#4A6741','Terra':'#8B5E3C','Voar':'#6B2D4A'};
-  const restBg={'Arvo':'#EAF2E8','Terra':'#F5EDE6','Voar':'#F2E8EE'};
+  const restCores={'Arvo':'#4A6741','Terra':'#8B5E3C','Voar':'#6B2D4A','Lara Pina':'#2E5E73'};
+  const restBg={'Arvo':'#EAF2E8','Terra':'#F5EDE6','Voar':'#F2E8EE','Lara Pina':'#E2EEF3'};
   function rc(nome){return restCores[nome]||'#3B6FE8';}
   function rb(nome){return restBg[nome]||'#EEF0F6';}
 
@@ -3896,7 +3920,7 @@ async function renderRelatorio(){
 
   const meses=['','Janeiro','Fevereiro','Março','Abril','Maio','Junho','Julho','Agosto','Setembro','Outubro','Novembro','Dezembro'];
   const restNomes=C.restaurantes.map(r=>r.nome);
-  const restCores2={'Arvo':'#4A6741','Terra':'#8B5E3C','Voar':'#6B2D4A'};
+  const restCores2={'Arvo':'#4A6741','Terra':'#8B5E3C','Voar':'#6B2D4A','Lara Pina':'#2E5E73'};
   function rc(nome){return restCores2[nome]||'#3B6FE8';}
 
   let html='';
@@ -4033,7 +4057,7 @@ function confirmarRelatorioProvisorio(){
 
 function _gerarRelatorioProvisorio(semFiltro, restFiltro){
   const agora=new Date();
-  const restCores2={'Arvo':'#4A6741','Terra':'#8B5E3C','Voar':'#6B2D4A'};
+  const restCores2={'Arvo':'#4A6741','Terra':'#8B5E3C','Voar':'#6B2D4A','Lara Pina':'#2E5E73'};
   function rc(nome){return restCores2[nome]||'#3B6FE8';}
 
   const pedsConsiderados=semFiltro?C.pedidos.filter(p=>p.semana_id===semFiltro):C.pedidos;
